@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>累積雨量 H3 熱度圖</title>
+  <link rel="stylesheet" href="vendor/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="map"></div>
+
+  <aside id="panel">
+    <h1>累積雨量熱度圖</h1>
+    <div id="banner" hidden></div>
+    <div id="meta">載入中…</div>
+
+    <label>累積時段
+      <select id="period">
+        <option value="1h">1 小時</option>
+        <option value="3h">3 小時</option>
+        <option value="6h">6 小時</option>
+        <option value="12h">12 小時</option>
+        <option value="24h" selected>24 小時</option>
+      </select>
+    </label>
+
+    <label>網格大小（H3 解析度）
+      <select id="res">
+        <option value="6">6：邊長約 3.7 km</option>
+        <option value="7" selected>7：邊長約 1.4 km</option>
+        <option value="8">8：邊長約 0.5 km</option>
+      </select>
+    </label>
+
+    <label>計算方式
+      <select id="method">
+        <option value="idw" selected>內插（反距離加權）</option>
+        <option value="max">只看格內測站（取最大值）</option>
+      </select>
+    </label>
+
+    <label>內插半徑 <output id="radiusOut">12</output> km
+      <input id="radius" type="range" min="4" max="30" step="1" value="12">
+    </label>
+
+    <label>透明度
+      <input id="opacity" type="range" min="0.2" max="1" step="0.05" value="0.7">
+    </label>
+
+    <label class="check"><input id="showStations" type="checkbox" checked> 顯示雨量站</label>
+
+    <div id="stats"></div>
+    <div id="legend"></div>
+    <p class="hint">點地圖上的網格可看估計雨量。</p>
+  </aside>
+
+  <script src="vendor/leaflet.js"></script>
+  <script src="vendor/h3-js.umd.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
