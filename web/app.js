@@ -42,7 +42,16 @@
     map.getPane(name).style.pointerEvents = 'none'; // 點擊要穿透到地圖，才能查網格雨量
   }
 
+  // 國土測繪中心 WMTS（GoogleMapsCompatible 圖磚，網址順序是 z/y/x）
+  const nlsc = (layer) => L.tileLayer(
+    `https://wmts.nlsc.gov.tw/wmts/${layer}/default/GoogleMapsCompatible/{z}/{y}/{x}`, {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://maps.nlsc.gov.tw/">內政部國土測繪中心</a>',
+    });
   const basemaps = {
+    emap: nlsc('EMAP'),
+    emapGray: nlsc('EMAP01'),
+    photo: nlsc('PHOTO2'),
     osm: L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 18,
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
