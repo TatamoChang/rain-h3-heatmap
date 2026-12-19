@@ -1,0 +1,53 @@
+# 每 10 分鐘抓一次中央氣象署雨量資料並部署到 GitHub Pages。
+# 需在 repo 的 Settings → Secrets and variables → Actions 新增 CWA_API_KEY（只放金鑰，不加 Bearer）。
+# 資料不 commit 進 repo（避免歷史紀錄膨脹），只放進 Pages 的部署檔。
+# 需先在 repo 的 Settings → Pages 把 Source 設為「GitHub Actions」。
+name: Update rain data and deploy
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Fetch CWA rain data
+        # 抓不到時不讓整個部署失敗：網頁會自動退回 sample.json 並顯示提示
+        continue-on-error: true
+        env:
+          CWA_API_KEY: ${{ secrets.CWA_API_KEY }}
+        run: python fetcher/fetch_cwa.py --out data/latest.json
+      - name: Assemble site
+        run: |
+          mkdir -p _site
+          cp -r index.html web data _site/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -21,7 +21,7 @@ fetcher/fetch_cwa.py    抓中央氣象署自動雨量站 → data/latest.json�
 fetcher/fetch_rain.py   抓水保局 246 API（備用；246 擋國外連線，需在國內主機執行）
 fetcher/make_sample.py  產生合成範例資料 data/sample.json
 web/                    純前端網頁（Leaflet + h3-js，已放在 web/vendor，不靠 CDN）
-.github/workflows/      每 10 分鐘抓資料並部署到 GitHub Pages
+docs/github-actions-pages.yml  GitHub Actions 工作流程（需手動放到 .github/workflows/，見下方）
 ```
 
 網頁會先讀 `data/latest.json`，讀不到時自動改用 `data/sample.json`，並在畫面上標示「範例資料」。
@@ -57,6 +57,16 @@ python -m http.server 8000
 ```
 
 沒有網路或 API 抓不到時，直接啟動 http.server 就會顯示範例資料。
+
+## 啟用自動更新（GitHub Actions）
+
+工作流程檔放在 `docs/github-actions-pages.yml`，需要在 GitHub 網頁上手動建立：
+
+1. 在 repo 點 **Add file → Create new file**，檔名填 `.github/workflows/pages.yml`，內容貼上 `docs/github-actions-pages.yml` 的全文後 commit。
+2. Settings → Secrets and variables → Actions：新增 `CWA_API_KEY`（只填金鑰本身，不加 `Bearer`）。
+3. Settings → Pages：Source 選 **GitHub Actions**。
+
+之後每 10 分鐘會自動抓氣象署資料並部署網頁。
 
 ## 待確認事項
 
