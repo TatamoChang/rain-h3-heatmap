@@ -15,6 +15,13 @@ html, body { margin: 0; height: 100%; font-family: "Noto Sans TC", "PingFang TC"
 #banner { background: #fff8c5; border: 1px solid #d4a72c; border-radius: 4px; padding: 6px 8px; margin: 8px 0; }
 .hint { color: #8c959f; font-size: 12px; }
 
+#layers { margin: 16px 0 0; padding: 4px 10px 8px; border: 1px solid #d0d7de; border-radius: 6px; }
+#layers legend { font-weight: 600; padding: 0 4px; }
+#layers label:first-of-type { margin-top: 4px; }
+#layers label.check { margin-top: 6px; }
+#layers .note { color: #8c959f; font-size: 12px; }
+#layerStatus:empty { display: none; }
+
 #legend { margin-top: 12px; }
 #legend .row { display: flex; align-items: center; gap: 8px; font-size: 12px; line-height: 18px; }
 #legend .sw { width: 22px; height: 14px; border: 1px solid rgba(0,0,0,.15); }

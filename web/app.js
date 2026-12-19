@@ -1,5 +1,6 @@
 /* 累積雨量 H3 熱度圖
- * 資料: ../data/latest.json（fetcher/fetch_rain.py 產生），讀不到時改用 ../data/sample.json
+ * 資料: ../data/latest.json（fetcher/fetch_cwa.py 產生），讀不到時改用 ../data/sample.json
+ * 行政區界: ../data/boundaries/*.json（taiwan-atlas，內政部資料轉成的 TopoJSON），開啟圖層時才載入
  */
 (function () {
   'use strict';
@@ -19,17 +20,50 @@
   const $ = (id) => document.getElementById(id);
   const ui = {
     period: $('period'), res: $('res'), method: $('method'), radius: $('radius'),
-    radiusOut: $('radiusOut'), opacity: $('opacity'), showStations: $('showStations'),
+    radiusOut: $('radiusOut'), opacity: $('opacity'),
   };
 
   const map = L.map('map', { preferCanvas: true }).setView([23.0, 120.6], 9);
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 18,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-  }).addTo(map);
+
+  // 疊放順序（下→上）：網格 < 村里界 < 鄉鎮界 < 縣市界 < 雨量站。
+  // 每個 pane 用自己的 canvas，才能照順序疊，不受加入先後影響。
+  function makePane(name, zIndex) {
+    map.createPane(name).style.zIndex = zIndex;
+    return L.canvas({ pane: name });
+  }
+  const renderers = {
+    hex: makePane('hexPane', 400),
+    villages: makePane('villagePane', 410),
+    towns: makePane('townPane', 420),
+    counties: makePane('countyPane', 430),
+    stations: makePane('stationPane', 450),
+  };
+  for (const name of ['hexPane', 'villagePane', 'townPane', 'countyPane']) {
+    map.getPane(name).style.pointerEvents = 'none'; // 點擊要穿透到地圖，才能查網格雨量
+  }
+
+  const basemaps = {
+    osm: L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 18,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    }),
+    none: null,
+  };
+  let currentBasemap = null;
 
   const hexLayer = L.layerGroup().addTo(map);
   const stationLayer = L.layerGroup().addTo(map);
+  const BOUNDARY_SRC = {
+    towns: '../data/boundaries/towns-10t.json',      // 含 towns、counties
+    villages: '../data/boundaries/villages-10t.json', // 含 villages（檔案較大，開啟時才載入）
+  };
+  const BOUNDARY_STYLE = {
+    counties: { color: '#222', weight: 1.6, opacity: 0.9 },
+    towns: { color: '#444', weight: 0.9, opacity: 0.8, dashArray: '4 3' },
+    villages: { color: '#666', weight: 0.6, opacity: 0.7 },
+  };
+  const boundaryLayers = {}; // counties / towns / villages -> L.GeoJSON
+  const topoCache = {};      // 檔案路徑 -> Promise<topology>
   let data = null;
   let cellValues = new Map(); // h3 index -> { value, n }
 
@@ -107,20 +141,20 @@
       const polys = h3.cellsToMultiPolygon(cells, false); // [lat, lng]，Leaflet 可直接用
       L.polygon(polys, {
         stroke: false, fillColor: BINS[i][1], fillOpacity: opacity, interactive: false,
+        renderer: renderers.hex,
       }).addTo(hexLayer);
     });
 
     stationLayer.clearLayers();
-    if (ui.showStations.checked) {
-      for (const s of stations) {
-        L.circleMarker([s.lat, s.lon], {
-          radius: 3, weight: 1, color: '#333', fillColor: '#fff', fillOpacity: 1,
-        }).bindTooltip(
-          `<b>${escapeHtml(s.name)}</b> ${escapeHtml(s.county)}${escapeHtml(s.town)}<br>` +
-          `${periodLabel(period)}：${s.rain[period]} mm`,
-          { className: 'station-tip' },
-        ).addTo(stationLayer);
-      }
+    for (const s of stations) {
+      L.circleMarker([s.lat, s.lon], {
+        radius: 3, weight: 1, color: '#333', fillColor: '#fff', fillOpacity: 1,
+        renderer: renderers.stations,
+      }).bindTooltip(
+        `<b>${escapeHtml(s.name)}</b> ${escapeHtml(s.county)}${escapeHtml(s.town)}<br>` +
+        `${periodLabel(period)}：${s.rain[period]} mm`,
+        { className: 'station-tip' },
+      ).addTo(stationLayer);
     }
 
     const top = stations.reduce((a, b) => (b.rain[period] > (a ? a.rain[period] : -1) ? b : a), null);
@@ -151,6 +185,89 @@
     L.popup().setLatLng(e.latlng).setContent(`${body}<br><small>H3：${cell}</small>`).openOn(map);
   });
 
+  // ---------- 圖層 ----------
+
+  function setBasemap(key) {
+    if (currentBasemap) map.removeLayer(currentBasemap);
+    currentBasemap = basemaps[key] || null;
+    if (currentBasemap) currentBasemap.addTo(map);
+  }
+
+  function loadTopo(url) {
+    if (!topoCache[url]) {
+      topoCache[url] = loadJson(url).catch((err) => { delete topoCache[url]; throw err; });
+    }
+    return topoCache[url];
+  }
+
+  /** 把 TopoJSON 的某個物件轉成「不重複的界線」（相鄰區只畫一條線），畫成不可點的線圖層。 */
+  async function buildBoundary(kind) {
+    const url = kind === 'villages' ? BOUNDARY_SRC.villages : BOUNDARY_SRC.towns;
+    const topo = await loadTopo(url);
+    const lines = topojson.mesh(topo, topo.objects[kind]);
+    return L.geoJSON(lines, {
+      style: BOUNDARY_STYLE[kind], interactive: false, renderer: renderers[kind],
+    });
+  }
+
+  const BOUNDARY_LABEL = { counties: '縣市界', towns: '鄉鎮市區界', villages: '村里界' };
+  const pending = new Set();
+
+  function updateLayerStatus(msg) {
+    $('layerStatus').textContent = msg || (pending.size
+      ? `載入中：${[...pending].map((k) => BOUNDARY_LABEL[k]).join('、')}…` : '');
+  }
+
+  async function toggleBoundary(kind, on) {
+    if (!on) {
+      if (boundaryLayers[kind]) map.removeLayer(boundaryLayers[kind]);
+      return;
+    }
+    if (!boundaryLayers[kind]) {
+      pending.add(kind);
+      updateLayerStatus();
+      try {
+        boundaryLayers[kind] = await buildBoundary(kind);
+      } catch (err) {
+        pending.delete(kind);
+        layerInputs[kind].checked = false;
+        updateLayerStatus(`${BOUNDARY_LABEL[kind]}載入失敗：${err.message}`);
+        return;
+      }
+      pending.delete(kind);
+      updateLayerStatus();
+    }
+    // 載入期間使用者可能又把勾勾取消了
+    if (layerInputs[kind].checked) boundaryLayers[kind].addTo(map);
+  }
+
+  function toggleGroup(layer, on) {
+    if (on) layer.addTo(map); else map.removeLayer(layer);
+  }
+
+  const layerInputs = {
+    hex: $('layerHex'), stations: $('layerStations'),
+    counties: $('layerCounties'), towns: $('layerTowns'), villages: $('layerVillages'),
+  };
+
+  function initLayers() {
+    const basemapSel = $('basemap');
+    setBasemap(basemapSel.value);
+    basemapSel.addEventListener('change', () => setBasemap(basemapSel.value));
+
+    map.attributionControl.addAttribution(
+      '行政區界：<a href="https://data.gov.tw/dataset/7438">內政部</a>（政府資料開放授權條款）');
+
+    layerInputs.hex.addEventListener('change', (e) => toggleGroup(hexLayer, e.target.checked));
+    layerInputs.stations.addEventListener('change', (e) => toggleGroup(stationLayer, e.target.checked));
+    toggleGroup(hexLayer, layerInputs.hex.checked);
+    toggleGroup(stationLayer, layerInputs.stations.checked);
+    for (const kind of ['counties', 'towns', 'villages']) {
+      layerInputs[kind].addEventListener('change', (e) => toggleBoundary(kind, e.target.checked));
+      if (layerInputs[kind].checked) toggleBoundary(kind, true);
+    }
+  }
+
   // ---------- 工具 ----------
 
   function periodLabel(p) {
@@ -168,6 +285,7 @@
 
   async function init() {
     renderLegend();
+    initLayers();
     const params = new URLSearchParams(location.search);
     const src = params.get('data');
     try {

@@ -20,7 +20,8 @@
 fetcher/fetch_cwa.py    抓中央氣象署自動雨量站 → data/latest.json（主要資料來源，只用標準函式庫）
 fetcher/fetch_rain.py   抓水保局 246 API（備用；246 擋國外連線，需在國內主機執行）
 fetcher/make_sample.py  產生合成範例資料 data/sample.json
-web/                    純前端網頁（Leaflet + h3-js，已放在 web/vendor，不靠 CDN）
+web/                    純前端網頁（Leaflet + h3-js + topojson-client，已放在 web/vendor，不靠 CDN）
+data/boundaries/        縣市、鄉鎮市區、村里界線（taiwan-atlas 的 TopoJSON，開啟圖層時才載入）
 .github/workflows/pages.yml    GitHub Actions 工作流程：每 10 分鐘抓資料並部署到 GitHub Pages
 ```
 
@@ -36,6 +37,10 @@ web/                    純前端網頁（Leaflet + h3-js，已放在 web/vendor
   - **只看格內測站**：不內插，只畫有測站的格子，同格多站取最大值。
 - 色階：中央氣象署累積雨量常用色階，小於 1 mm 不著色
 - 點擊網格顯示估計雨量、參考測站數與 H3 編號
+- 圖層可自選：
+  - 底圖：OpenStreetMap／無底圖
+  - 雨量網格、雨量站、縣市界、鄉鎮市區界、村里界，各自開關
+  - 預設開啟雨量網格、雨量站、縣市界；村里界檔案約 4 MB，勾選時才下載
 
 同一色階的格子會用 `cellsToMultiPolygon` 合併成一個多邊形再畫，所以解析度 8、上萬格也能順暢操作。
 
@@ -76,4 +81,8 @@ python -m http.server 8000
 
 ## 授權
 
-`web/vendor/` 內的 Leaflet（BSD-2-Clause）與 h3-js（Apache-2.0）授權檔一併附上。
+`web/vendor/` 內的 Leaflet（BSD-2-Clause）、h3-js（Apache-2.0）與 topojson-client（ISC）授權檔一併附上。
+
+`data/boundaries/` 的行政區界取自 [taiwan-atlas](https://github.com/dkaoster/taiwan-atlas)（MIT，2021.9.20 版），
+原始資料為內政部[村里界圖](https://data.gov.tw/dataset/7438)與[鄉鎮市區界線](https://data.gov.tw/dataset/7441)，
+依[政府資料開放授權條款](https://data.gov.tw/license)使用。界線是 2021 年的版本，之後若有行政區調整需要另行更新。

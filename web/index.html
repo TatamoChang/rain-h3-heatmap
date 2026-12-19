@@ -48,7 +48,21 @@
       <input id="opacity" type="range" min="0.2" max="1" step="0.05" value="0.7">
     </label>
 
-    <label class="check"><input id="showStations" type="checkbox" checked> 顯示雨量站</label>
+    <fieldset id="layers">
+      <legend>圖層</legend>
+      <label>底圖
+        <select id="basemap">
+          <option value="osm" selected>OpenStreetMap</option>
+          <option value="none">無底圖</option>
+        </select>
+      </label>
+      <label class="check"><input id="layerHex" type="checkbox" checked> 雨量網格</label>
+      <label class="check"><input id="layerStations" type="checkbox" checked> 雨量站</label>
+      <label class="check"><input id="layerCounties" type="checkbox" checked> 縣市界</label>
+      <label class="check"><input id="layerTowns" type="checkbox"> 鄉鎮市區界</label>
+      <label class="check"><input id="layerVillages" type="checkbox"> 村里界 <span class="note">（約 4 MB，建議放大後看）</span></label>
+      <div id="layerStatus" class="hint"></div>
+    </fieldset>
 
     <div id="stats"></div>
     <div id="legend"></div>
@@ -57,6 +71,7 @@
 
   <script src="vendor/leaflet.js"></script>
   <script src="vendor/h3-js.umd.js"></script>
+  <script src="vendor/topojson-client.min.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
