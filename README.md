@@ -10,14 +10,15 @@
 
 | 來源專案 | 沿用的東西 |
 |---|---|
-| s246 | 水保局 246 雨量 API 的抓取方式與欄位（`county`、`rainStationName`、`min10`、`time`） |
+| s246 | 抓雨量資料的流程；246 API 的抓取程式保留在 `fetcher/fetch_rain.py`（備用，246 擋國外連線） |
 | H3-Map | Leaflet + h3-js 的六角網格做法 |
 | LocalWeatherStationSystem | 定時更新資料的流程（這裡改用 GitHub Actions 排程，不需要資料庫） |
 
 ## 架構
 
 ```
-fetcher/fetch_rain.py   抓 246 API → data/latest.json（只用 Python 標準函式庫）
+fetcher/fetch_cwa.py    抓中央氣象署自動雨量站 → data/latest.json（主要資料來源，只用標準函式庫）
+fetcher/fetch_rain.py   抓水保局 246 API（備用；246 擋國外連線，需在國內主機執行）
 fetcher/make_sample.py  產生合成範例資料 data/sample.json
 web/                    純前端網頁（Leaflet + h3-js，已放在 web/vendor，不靠 CDN）
 .github/workflows/      每 10 分鐘抓資料並部署到 GitHub Pages
@@ -38,10 +39,19 @@ web/                    純前端網頁（Leaflet + h3-js，已放在 web/vendor
 
 同一色階的格子會用 `cellsToMultiPolygon` 合併成一個多邊形再畫，所以解析度 8、上萬格也能順暢操作。
 
+## 資料來源：中央氣象署 O-A0002-001
+
+「自動雨量站-雨量觀測資料」，全台約 1,000 多站，每 10 分鐘更新，內含測站 WGS84 座標與
+10 分鐘、1/3/6/12/24 小時累積雨量。需要免費的 API 金鑰：到 [氣象資料開放平臺](https://opendata.cwa.gov.tw) 註冊會員後取得。
+
+金鑰放在環境變數 `CWA_API_KEY`。**只放金鑰本身（`CWA-` 開頭），不要加 `Bearer`**，氣象署不接受 Bearer 格式。
+負值（如 -998）是氣象署的特殊代碼，程式一律當作缺值，不畫在圖上。
+
 ## 本機執行
 
 ```bash
-python fetcher/fetch_rain.py --county 高雄市   # 抓真實資料（可省略 --county 抓全台）
+export CWA_API_KEY=CWA-xxxx
+python fetcher/fetch_cwa.py --county 高雄市    # 抓真實資料（可省略 --county 抓全台）
 python -m http.server 8000
 # 開 http://localhost:8000/web/
 ```
@@ -50,10 +60,9 @@ python -m http.server 8000
 
 ## 待確認事項
 
-- **246 API 的座標與累積雨量欄位名稱尚未核對。** s246 只用到 `min10`，其他欄位（經緯度、1/3/6/12/24 小時）目前用候選名稱自動比對，
-  定義在 `fetcher/fetch_rain.py` 的 `FIELD_CANDIDATES`、`RAIN_CANDIDATES`。第一次執行時請加 `--dump-raw raw.json` 看實際欄位，並修正候選名稱。
-  如果 API 沒有提供座標，需要另外準備一份「站名 → 經緯度」對照表。
-- GitHub Actions 的機器在國外，政府網站有可能擋海外連線。若排程一直抓不到資料，可改在國內主機用 cron 執行 `fetch_rain.py`。
+- **氣象署的欄位依官方文件撰寫，尚未用真實回應驗證。** 第一次執行時可加 `--dump-raw raw.json` 檢查；欄位名稱比對不分大小寫。
+- GitHub Actions 要在 repo 的 Settings → Secrets and variables → Actions 新增 `CWA_API_KEY`，並把 Settings → Pages 的 Source 設為 GitHub Actions。
+- 246 API 擋國外連線，`fetch_rain.py` 的座標與累積雨量欄位也還沒核對，只能在國內主機使用。
 - 內插只做簡單的 IDW，沒有考慮地形。山區測站稀疏時，估計值僅供參考。
 
 ## 授權
