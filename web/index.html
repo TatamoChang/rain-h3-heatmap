@@ -8,69 +8,144 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <div id="map"></div>
+  <div id="app">
+    <aside id="panel" aria-label="控制面板">
+      <header class="brand">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <path d="M16 3c5 6.5 9 11.3 9 16.2A9 9 0 0 1 7 19.2C7 14.3 11 9.5 16 3z" fill="currentColor"/>
+          <path d="M12.5 19.5a3.8 3.8 0 0 0 3.5 3.8" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        <div>
+          <h1>累積雨量熱度圖</h1>
+          <p class="sub">H3 六角網格 · 中央氣象署自動雨量站</p>
+        </div>
+      </header>
 
-  <aside id="panel">
-    <h1>累積雨量熱度圖</h1>
-    <div id="banner" hidden></div>
-    <div id="meta">載入中…</div>
+      <div id="freshness" class="freshness"><span class="dot"></span><span id="freshText">載入中…</span></div>
+      <div id="banner" class="banner" hidden></div>
 
-    <label>累積時段
-      <select id="period">
-        <option value="1h">1 小時</option>
-        <option value="3h">3 小時</option>
-        <option value="6h">6 小時</option>
-        <option value="12h">12 小時</option>
-        <option value="24h" selected>24 小時</option>
-      </select>
-    </label>
+      <section class="tiles" aria-label="摘要">
+        <div class="tile tile-wide">
+          <div class="tile-label" id="tileMaxLabel">最大累積雨量</div>
+          <div class="tile-value"><span id="tileMax">–</span><small>mm</small></div>
+          <div class="tile-note" id="tileMaxWhere">&nbsp;</div>
+        </div>
+        <div class="tile">
+          <div class="tile-label">有效測站</div>
+          <div class="tile-value" id="tileStations">–</div>
+          <div class="tile-note" id="tileStationsNote">&nbsp;</div>
+        </div>
+        <div class="tile">
+          <div class="tile-label">豪大雨特報</div>
+          <div class="tile-value" id="tileAlerts">–</div>
+          <div class="tile-note" id="tileAlertsNote">&nbsp;</div>
+        </div>
+      </section>
 
-    <label>網格大小（H3 解析度）
-      <select id="res">
-        <option value="6">6：邊長約 3.7 km</option>
-        <option value="7" selected>7：邊長約 1.4 km</option>
-        <option value="8">8：邊長約 0.5 km</option>
-      </select>
-    </label>
+      <section class="card">
+        <h2>累積時段</h2>
+        <div class="seg" role="radiogroup" aria-label="累積時段" id="period">
+          <label><input type="radio" name="period" value="10m"><span>10 分</span></label>
+          <label><input type="radio" name="period" value="1h"><span>1 時</span></label>
+          <label><input type="radio" name="period" value="3h"><span>3 時</span></label>
+          <label><input type="radio" name="period" value="6h"><span>6 時</span></label>
+          <label><input type="radio" name="period" value="12h"><span>12 時</span></label>
+          <label><input type="radio" name="period" value="24h" checked><span>24 時</span></label>
+        </div>
+      </section>
 
-    <label>計算方式
-      <select id="method">
-        <option value="idw" selected>內插（反距離加權）</option>
-        <option value="max">只看格內測站（取最大值）</option>
-      </select>
-    </label>
+      <section class="card">
+        <h2>網格</h2>
+        <div class="field">
+          <span class="field-label">解析度</span>
+          <div class="seg" role="radiogroup" aria-label="H3 解析度" id="res">
+            <label title="邊長約 3.7 km"><input type="radio" name="res" value="6"><span>3.7 km</span></label>
+            <label title="邊長約 1.4 km"><input type="radio" name="res" value="7" checked><span>1.4 km</span></label>
+            <label title="邊長約 0.5 km"><input type="radio" name="res" value="8"><span>0.5 km</span></label>
+          </div>
+        </div>
+        <div class="field">
+          <span class="field-label">計算方式</span>
+          <div class="seg" role="radiogroup" aria-label="計算方式" id="method">
+            <label title="反距離加權內插"><input type="radio" name="method" value="idw" checked><span>內插</span></label>
+            <label title="只畫有測站的格子，同格多站取最大值"><input type="radio" name="method" value="max"><span>格內最大</span></label>
+          </div>
+        </div>
+        <label class="field" id="radiusField">
+          <span class="field-label">內插半徑 <output id="radiusOut">12</output> km</span>
+          <input id="radius" type="range" min="4" max="30" step="1" value="12">
+        </label>
+        <label class="field">
+          <span class="field-label">網格透明度 <output id="opacityOut">70</output>%</span>
+          <input id="opacity" type="range" min="0.2" max="1" step="0.05" value="0.7">
+        </label>
+      </section>
 
-    <label>內插半徑 <output id="radiusOut">12</output> km
-      <input id="radius" type="range" min="4" max="30" step="1" value="12">
-    </label>
+      <section class="card">
+        <h2>圖層</h2>
+        <label class="field">
+          <span class="field-label">底圖</span>
+          <select id="basemap">
+            <option value="emap" selected>通用電子地圖</option>
+            <option value="emapGray">通用電子地圖（灰階）</option>
+            <option value="photo">正射影像</option>
+            <option value="osm">OpenStreetMap</option>
+            <option value="none">無底圖</option>
+          </select>
+        </label>
+        <div class="toggles">
+          <label class="toggle"><input id="layerHex" type="checkbox" checked><span class="sw-icon sw-hex"></span><span class="t-name">雨量網格</span><span class="switch"></span></label>
+          <label class="toggle"><input id="layerRadar" type="checkbox"><span class="sw-icon sw-radar"></span><span class="t-name">雷達回波<small id="radarTime"></small></span><span class="switch"></span></label>
+          <label class="toggle"><input id="layerAlerts" type="checkbox" checked><span class="sw-icon sw-alert"></span><span class="t-name">天氣警特報</span><span class="switch"></span></label>
+          <label class="toggle"><input id="layerStations" type="checkbox" checked><span class="sw-icon sw-station"></span><span class="t-name">雨量站</span><span class="switch"></span></label>
+          <label class="toggle"><input id="layerCounties" type="checkbox" checked><span class="sw-icon sw-line sw-county"></span><span class="t-name">縣市界</span><span class="switch"></span></label>
+          <label class="toggle"><input id="layerTowns" type="checkbox"><span class="sw-icon sw-line sw-town"></span><span class="t-name">鄉鎮市區界</span><span class="switch"></span></label>
+          <label class="toggle"><input id="layerVillages" type="checkbox"><span class="sw-icon sw-line sw-village"></span><span class="t-name">村里界<small>約 4 MB</small></span><span class="switch"></span></label>
+        </div>
+        <div id="layerStatus" class="status-line" role="status"></div>
+      </section>
 
-    <label>透明度
-      <input id="opacity" type="range" min="0.2" max="1" step="0.05" value="0.7">
-    </label>
+      <section class="card" id="alertsCard">
+        <h2>天氣警特報 <span class="count" id="alertsCount"></span></h2>
+        <div id="alertsList" class="alerts"><p class="empty">載入中…</p></div>
+      </section>
 
-    <fieldset id="layers">
-      <legend>圖層</legend>
-      <label>底圖
-        <select id="basemap">
-          <option value="emap" selected>國土測繪中心 通用電子地圖</option>
-          <option value="emapGray">國土測繪中心 通用電子地圖（灰階）</option>
-          <option value="photo">國土測繪中心 正射影像</option>
-          <option value="osm">OpenStreetMap</option>
-          <option value="none">無底圖</option>
-        </select>
-      </label>
-      <label class="check"><input id="layerHex" type="checkbox" checked> 雨量網格</label>
-      <label class="check"><input id="layerStations" type="checkbox" checked> 雨量站</label>
-      <label class="check"><input id="layerCounties" type="checkbox" checked> 縣市界</label>
-      <label class="check"><input id="layerTowns" type="checkbox"> 鄉鎮市區界</label>
-      <label class="check"><input id="layerVillages" type="checkbox"> 村里界 <span class="note">（約 4 MB，建議放大後看）</span></label>
-      <div id="layerStatus" class="hint"></div>
-    </fieldset>
+      <section class="card">
+        <h2 id="rankTitle">雨量排行</h2>
+        <table class="rank" aria-describedby="rankTitle">
+          <thead><tr><th scope="col">#</th><th scope="col">測站</th><th scope="col">位置</th><th scope="col" class="num">mm</th></tr></thead>
+          <tbody id="rankBody"></tbody>
+        </table>
+        <p class="hint">點選列可移到該測站。</p>
+      </section>
 
-    <div id="stats"></div>
-    <div id="legend"></div>
-    <p class="hint">點地圖上的網格可看估計雨量。</p>
-  </aside>
+      <footer class="foot" id="foot"></footer>
+    </aside>
+
+    <main id="mapWrap">
+      <div id="map" aria-label="地圖"></div>
+      <button id="panelToggle" class="map-btn" type="button" aria-controls="panel" aria-expanded="true" title="收合／展開面板">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4.5 7 10l5.5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <div id="readout" class="readout" hidden></div>
+      <div id="legends" class="legends">
+        <div class="legend" id="rainLegend">
+          <div class="legend-title" id="rainLegendTitle">24 小時累積雨量（mm）</div>
+          <div class="legend-bar" id="rainBar"></div>
+          <div class="legend-ticks" id="rainTicks"></div>
+        </div>
+        <div class="legend" id="radarLegend" hidden>
+          <div class="legend-title">雷達回波（dBZ）</div>
+          <canvas class="legend-grad" id="radarBar" width="264" height="10"></canvas>
+          <div class="legend-ticks" id="radarTicks"></div>
+        </div>
+        <div class="legend" id="alertLegend" hidden>
+          <div class="legend-title">警特報</div>
+          <div class="alert-keys" id="alertKeys"></div>
+        </div>
+      </div>
+    </main>
+  </div>
 
   <script src="vendor/leaflet.js"></script>
   <script src="vendor/h3-js.umd.js"></script>

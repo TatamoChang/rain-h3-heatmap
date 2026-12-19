@@ -1,3 +1,6 @@
 data/latest.json
+data/alerts.json
+data/radar.json
+data/radar.png
 __pycache__/
 *.pyc

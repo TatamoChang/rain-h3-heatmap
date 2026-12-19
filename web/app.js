@@ -1,9 +1,14 @@
 /* 累積雨量 H3 熱度圖
- * 資料: ../data/latest.json（fetcher/fetch_cwa.py 產生），讀不到時改用 ../data/sample.json
- * 行政區界: ../data/boundaries/*.json（taiwan-atlas，內政部資料轉成的 TopoJSON），開啟圖層時才載入
+ * 資料（都放在 ../data/，由 GitHub Actions 每 10 分鐘更新）:
+ *   latest.json   雨量站（fetcher/fetch_cwa.py），讀不到時改用 sample.json
+ *   alerts.json   天氣警特報（fetcher/fetch_alerts.py）
+ *   radar.json/png 雷達整合回波圖（fetcher/fetch_radar.py），去背與投影轉換在這裡做
+ *   boundaries/   行政區界 TopoJSON（taiwan-atlas）
  */
 (function () {
   'use strict';
+
+  // ---------- 常數 ----------
 
   // 中央氣象署累積雨量常用色階（下限 mm, 顏色）。小於 1 mm 不畫。
   const BINS = [
@@ -17,66 +22,120 @@
     return -1;
   };
 
+  // 雷達回波色階：取自 O-A0058-003 原圖的色標，0–65 dBZ 每 1 dBZ 一色
+  const RADAR_COLORS = [
+    '#00ffff', '#00ecff', '#00daff', '#00c8ff', '#00b6ff', '#00a3ff', '#0091ff', '#007fff', '#006dff', '#005bff',
+    '#0048ff', '#0036ff', '#0024ff', '#0012ff', '#0000ff', '#00ff00', '#00f400', '#00e900', '#00de00', '#00d300',
+    '#00c800', '#00be00', '#00b400', '#00aa00', '#00a000', '#009600', '#33ab00', '#66c000', '#99d500', '#ccea00',
+    '#ffff00', '#fff400', '#ffe900', '#ffde00', '#ffd300', '#ffc800', '#ffb800', '#ffa800', '#ff9800', '#ff8800',
+    '#ff7800', '#ff6000', '#ff4800', '#ff3000', '#ff1800', '#ff0000', '#f40000', '#e90000', '#de0000', '#d30000',
+    '#c80000', '#be0000', '#b40000', '#aa0000', '#a00000', '#960000', '#ab0033', '#c00066', '#d50099', '#ea00cc',
+    '#ff00ff', '#ea00ff', '#d500ff', '#c000ff', '#ab00ff', '#9600ff',
+  ];
+  // 原圖上要遮掉的區塊（占寬、高的比例）：右下角色標會被誤認成回波；
+  // 右上角半透明標題會把底下的回波蓋成文字形狀的破洞，乾脆整塊不畫
+  const RADAR_MASKS = [
+    { x0: 0.94, y0: 0.665, x1: 1, y1: 1 },
+    { x0: 0.74, y0: 0, x1: 1, y1: 0.075 },
+  ];
+  // 初始視野：台灣本島加澎湖（離島測站不算，否則會縮得太小）
+  const HOME_BOX = { lon: [119.3, 122.2], lat: [21.8, 25.4] };
+
+  // 警特報等級：豪大雨用狀態色，其他（強風、低溫、濃霧…）用中性色
+  const RAIN_LEVELS = [['超大豪雨', 'critical'], ['大豪雨', 'critical'], ['豪雨', 'serious'], ['大雨', 'warning']];
+  const LEVEL_RANK = { critical: 3, serious: 2, warning: 1, neutral: 0 };
+  const LEVEL_COLOR = { critical: '#dc3c3d', serious: '#f18a59', warning: '#fbb315', neutral: '#7b8794' };
+  const levelOf = (text) => {
+    for (const [k, lv] of RAIN_LEVELS) if (String(text).includes(k)) return lv;
+    return 'neutral';
+  };
+  const normName = (s) => String(s || '').replace(/台/g, '臺');
+
+  const PERIOD_LABEL = { '10m': '10 分鐘', '1h': '1 小時', '3h': '3 小時', '6h': '6 小時', '12h': '12 小時', '24h': '24 小時' };
+
+  // ---------- 小工具 ----------
+
   const $ = (id) => document.getElementById(id);
-  const ui = {
-    period: $('period'), res: $('res'), method: $('method'), radius: $('radius'),
-    radiusOut: $('radiusOut'), opacity: $('opacity'),
-  };
-
-  const map = L.map('map', { preferCanvas: true }).setView([23.0, 120.6], 9);
-
-  // 疊放順序（下→上）：網格 < 村里界 < 鄉鎮界 < 縣市界 < 雨量站。
-  // 每個 pane 用自己的 canvas，才能照順序疊，不受加入先後影響。
-  function makePane(name, zIndex) {
-    map.createPane(name).style.zIndex = zIndex;
-    return L.canvas({ pane: name });
+  /** 建立 DOM 節點。文字一律走 textContent，不把資料內容塞進 innerHTML。 */
+  function el(tag, attrs, ...children) {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
+      if (k === 'class') n.className = v;
+      else if (k === 'style') n.style.cssText = v;
+      else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+      else n.setAttribute(k, v);
+    }
+    for (const c of children.flat()) {
+      if (c == null || c === false) continue;
+      n.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    }
+    return n;
   }
-  const renderers = {
-    hex: makePane('hexPane', 400),
-    villages: makePane('villagePane', 410),
-    towns: makePane('townPane', 420),
-    counties: makePane('countyPane', 430),
-    stations: makePane('stationPane', 450),
-  };
-  for (const name of ['hexPane', 'villagePane', 'townPane', 'countyPane']) {
-    map.getPane(name).style.pointerEvents = 'none'; // 點擊要穿透到地圖，才能查網格雨量
+  const fmt = (v) => (v == null ? '–' : (Math.round(v * 10) / 10).toLocaleString('zh-TW', { maximumFractionDigits: 1 }));
+  const radioValue = (name) => document.querySelector(`input[name="${name}"]:checked`).value;
+  function shortTime(s) {
+    if (!s) return '';
+    const m = String(s).match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
+    return m ? `${Number(m[2])}/${Number(m[3])} ${m[4]}:${m[5]}` : String(s);
+  }
+  async function loadJson(url) {
+    const r = await fetch(url, { cache: 'no-store' });
+    if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+    return r.json();
   }
 
-  // 國土測繪中心 WMTS（GoogleMapsCompatible 圖磚，網址順序是 z/y/x）
+  // ---------- 地圖與圖層順序 ----------
+
+  const map = L.map('map', { preferCanvas: true, zoomControl: true }).setView([23.6, 120.9], 8);
+
+  // 疊放順序（下→上）：警特報底色 < 網格 < 雷達 < 村里 < 鄉鎮 < 警特報框線 < 縣市 < 雨量站
+  const PANES = {
+    alertFill: 350, hex: 400, radar: 405, villages: 410, towns: 420, alertLine: 425, counties: 430, stations: 450,
+  };
+  const renderers = {};
+  for (const [name, z] of Object.entries(PANES)) {
+    const pane = map.createPane(name);
+    pane.style.zIndex = z;
+    if (name !== 'stations') pane.style.pointerEvents = 'none'; // 點擊穿透到地圖，才能查詢該點
+    if (name !== 'radar') renderers[name] = L.canvas({ pane: name });
+  }
+
   const nlsc = (layer) => L.tileLayer(
-    `https://wmts.nlsc.gov.tw/wmts/${layer}/default/GoogleMapsCompatible/{z}/{y}/{x}`, {
-      maxZoom: 19,
-      attribution: '&copy; <a href="https://maps.nlsc.gov.tw/">內政部國土測繪中心</a>',
-    });
+    `https://wmts.nlsc.gov.tw/wmts/${layer}/default/GoogleMapsCompatible/{z}/{y}/{x}`,
+    { maxZoom: 19, attribution: '&copy; <a href="https://maps.nlsc.gov.tw/">內政部國土測繪中心</a>' });
   const basemaps = {
     emap: nlsc('EMAP'),
     emapGray: nlsc('EMAP01'),
     photo: nlsc('PHOTO2'),
     osm: L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 18,
+      maxZoom: 19,
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
     }),
     none: null,
   };
   let currentBasemap = null;
+  function setBasemap(key) {
+    if (currentBasemap) map.removeLayer(currentBasemap);
+    currentBasemap = basemaps[key] || null;
+    if (currentBasemap) currentBasemap.addTo(map);
+  }
 
-  const hexLayer = L.layerGroup().addTo(map);
-  const stationLayer = L.layerGroup().addTo(map);
-  const BOUNDARY_SRC = {
-    towns: '../data/boundaries/towns-10t.json',      // 含 towns、counties
-    villages: '../data/boundaries/villages-10t.json', // 含 villages（檔案較大，開啟時才載入）
-  };
-  const BOUNDARY_STYLE = {
-    counties: { color: '#222', weight: 1.6, opacity: 0.9 },
-    towns: { color: '#444', weight: 0.9, opacity: 0.8, dashArray: '4 3' },
-    villages: { color: '#666', weight: 0.6, opacity: 0.7 },
-  };
-  const boundaryLayers = {}; // counties / towns / villages -> L.GeoJSON
-  const topoCache = {};      // 檔案路徑 -> Promise<topology>
-  let data = null;
+  const hexLayer = L.layerGroup();
+  const stationLayer = L.layerGroup();
+  const alertLayer = L.layerGroup();
+
+  // ---------- 狀態 ----------
+
+  let data = null;         // 雨量站
+  let alerts = null;       // 警特報
+  let radarInfo = null;    // radar.json
+  let radar = null;        // { overlay, grid, w, h, info }
   let cellValues = new Map(); // h3 index -> { value, n }
+  let towns = null;        // [{ name, county, bbox, geom }]
+  const countyFeatures = new Map(); // 正規化縣市名 -> GeoJSON feature
 
-  // ---------- 計算 ----------
+  // ---------- 雨量計算 ----------
 
   function validStations(period) {
     return data.stations.filter((s) => s.rain && s.rain[period] != null);
@@ -121,22 +180,22 @@
     return out;
   }
 
-  // ---------- 繪圖 ----------
+  // ---------- 雨量繪圖 ----------
 
   function render() {
     if (!data) return;
-    const period = ui.period.value;
-    const res = Number(ui.res.value);
-    const radius = Number(ui.radius.value);
-    const opacity = Number(ui.opacity.value);
-    ui.radiusOut.textContent = radius;
-    ui.radius.disabled = ui.method.value !== 'idw';
+    const period = radioValue('period');
+    const res = Number(radioValue('res'));
+    const method = radioValue('method');
+    const radius = Number($('radius').value);
+    const opacity = Number($('opacity').value);
+    $('radiusOut').textContent = radius;
+    $('opacityOut').textContent = Math.round(opacity * 100);
+    $('radius').disabled = method !== 'idw';
+    $('radiusField').setAttribute('aria-disabled', method !== 'idw');
 
     const stations = validStations(period);
-    const t0 = performance.now();
-    cellValues = ui.method.value === 'idw'
-      ? computeIdw(stations, period, res, radius)
-      : computeMax(stations, period, res);
+    cellValues = method === 'idw' ? computeIdw(stations, period, res, radius) : computeMax(stations, period, res);
 
     // 同色的格子合併成一個多邊形再畫，數萬格也不會卡
     const groups = BINS.map(() => []);
@@ -147,94 +206,147 @@
     hexLayer.clearLayers();
     groups.forEach((cells, i) => {
       if (!cells.length) return;
-      const polys = h3.cellsToMultiPolygon(cells, false); // [lat, lng]，Leaflet 可直接用
-      L.polygon(polys, {
-        stroke: false, fillColor: BINS[i][1], fillOpacity: opacity, interactive: false,
-        renderer: renderers.hex,
+      L.polygon(h3.cellsToMultiPolygon(cells, false), {
+        stroke: false, fillColor: BINS[i][1], fillOpacity: opacity, interactive: false, renderer: renderers.hex,
       }).addTo(hexLayer);
     });
 
     stationLayer.clearLayers();
+    const r = stationRadius();
     for (const s of stations) {
       L.circleMarker([s.lat, s.lon], {
-        radius: 3, weight: 1, color: '#333', fillColor: '#fff', fillOpacity: 1,
-        renderer: renderers.stations,
-      }).bindTooltip(
-        `<b>${escapeHtml(s.name)}</b> ${escapeHtml(s.county)}${escapeHtml(s.town)}<br>` +
-        `${periodLabel(period)}：${s.rain[period]} mm`,
-        { className: 'station-tip' },
-      ).addTo(stationLayer);
+        radius: r, weight: r < 2.5 ? 0.6 : 1, color: '#1f2328', fillColor: '#fff', fillOpacity: 1, renderer: renderers.stations,
+      }).bindTooltip(() => stationTip(s, period), { className: 'station-tip', direction: 'top', offset: [0, -4] })
+        .addTo(stationLayer);
     }
 
-    const top = stations.reduce((a, b) => (b.rain[period] > (a ? a.rain[period] : -1) ? b : a), null);
-    const drawn = groups.reduce((n, g) => n + g.length, 0);
-    $('stats').innerHTML =
-      `有效雨量站：${stations.length} / ${data.stations.length}<br>` +
-      `著色網格：${drawn.toLocaleString()} 格<br>` +
-      (top ? `最大值：${escapeHtml(top.name)} ${top.rain[period]} mm<br>` : '') +
-      `計算耗時：${Math.round(performance.now() - t0)} ms`;
+    const ranked = stations.slice().sort((a, b) => b.rain[period] - a.rain[period]);
+    renderTiles(ranked, period);
+    renderRank(ranked.slice(0, 10), period);
+    $('rainLegendTitle').textContent = `${PERIOD_LABEL[period]}累積雨量（mm）`;
   }
 
-  function renderLegend() {
-    const rows = BINS.map(([lo, color], i) => {
-      const hi = BINS[i + 1] ? BINS[i + 1][0] : null;
-      const label = hi ? `${lo} – ${hi}` : `≥ ${lo}`;
-      return `<div class="row"><span class="sw" style="background:${color}"></span>${label} mm</div>`;
-    });
-    $('legend').innerHTML = rows.reverse().join('');
+  /** 測站點大小跟著縮放：全台視野時一千多站會擠成一團，所以畫小一點。 */
+  function stationRadius() {
+    const z = map.getZoom();
+    return z <= 7 ? 1.3 : z === 8 ? 1.8 : z === 9 ? 2.5 : z === 10 ? 3.2 : 4;
   }
-
-  map.on('click', (e) => {
-    if (!data) return;
-    const cell = h3.latLngToCell(e.latlng.lat, e.latlng.lng, Number(ui.res.value));
-    const hit = cellValues.get(cell);
-    const body = hit
-      ? `估計 ${periodLabel(ui.period.value)}累積雨量：<b>${hit.value.toFixed(1)} mm</b><br>參考測站數：${hit.n}`
-      : '此格沒有測站資料（超出內插半徑）';
-    L.popup().setLatLng(e.latlng).setContent(`${body}<br><small>H3：${cell}</small>`).openOn(map);
+  map.on('zoomend', () => {
+    const r = stationRadius();
+    stationLayer.eachLayer((m) => m.setStyle({ radius: r, weight: r < 2.5 ? 0.6 : 1 }));
   });
 
-  // ---------- 圖層 ----------
-
-  function setBasemap(key) {
-    if (currentBasemap) map.removeLayer(currentBasemap);
-    currentBasemap = basemaps[key] || null;
-    if (currentBasemap) currentBasemap.addTo(map);
+  function stationTip(s, period) {
+    return el('div', null,
+      el('b', null, s.name), ` ${s.county}${s.town}`, el('br'),
+      `${PERIOD_LABEL[period]}：`, el('b', null, `${fmt(s.rain[period])} mm`));
   }
 
+  function renderTiles(ranked, period) {
+    const top = ranked[0];
+    $('tileMaxLabel').textContent = `最大 ${PERIOD_LABEL[period]}累積雨量`;
+    $('tileMax').textContent = top ? fmt(top.rain[period]) : '–';
+    $('tileMaxWhere').textContent = top ? `${top.name}・${top.county}${top.town}` : '沒有資料';
+    $('tileStations').textContent = ranked.length.toLocaleString();
+    $('tileStationsNote').textContent = `共 ${data.stations.length.toLocaleString()} 站`;
+  }
+
+  function renderRank(rows, period) {
+    $('rankTitle').textContent = `${PERIOD_LABEL[period]}雨量前 ${rows.length} 名`;
+    const body = $('rankBody');
+    body.replaceChildren(...rows.map((s, i) => {
+      const bi = binIndex(s.rain[period]);
+      const go = () => focusStation(s, period);
+      return el('tr', {
+        tabindex: 0, onclick: go,
+        onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } },
+      },
+      el('td', null, i + 1),
+      el('td', { title: s.name }, el('span', { class: 'sw', style: `background:${bi >= 0 ? BINS[bi][1] : 'transparent'}` }), s.name),
+      el('td', { class: 'loc', title: `${s.county}${s.town}` }, `${s.county}${s.town}`),
+      el('td', { class: 'num' }, fmt(s.rain[period])));
+    }));
+    if (!rows.length) body.append(el('tr', null, el('td', { colspan: 4, class: 'loc' }, '這個時段沒有雨量資料')));
+  }
+
+  function focusStation(s) {
+    map.flyTo([s.lat, s.lon], Math.max(map.getZoom(), 12), { duration: 0.8 });
+    map.once('moveend', () => openInfoPopup(L.latLng(s.lat, s.lon), s));
+  }
+
+  // ---------- 圖例 ----------
+
+  function renderLegends() {
+    $('rainBar').replaceChildren(...BINS.map(([lo, c], i) => {
+      const hi = BINS[i + 1] ? BINS[i + 1][0] : null;
+      return el('span', { style: `background:${c}`, title: hi ? `${lo}–${hi} mm` : `≥ ${lo} mm` });
+    }));
+    const rainTicks = [0, 3, 6, 8, 10, 13, 15];
+    $('rainTicks').replaceChildren(...rainTicks.map((i) =>
+      el('span', { style: `left:${(i / BINS.length) * 100}%` }, BINS[i][0])));
+
+    const cv = $('radarBar');
+    const ctx = cv.getContext('2d');
+    const w = cv.width / RADAR_COLORS.length;
+    RADAR_COLORS.forEach((c, i) => { ctx.fillStyle = c; ctx.fillRect(Math.floor(i * w), 0, Math.ceil(w), cv.height); });
+    $('radarTicks').replaceChildren(...[0, 10, 20, 30, 40, 50, 60].map((d) =>
+      el('span', { style: `left:${(d / RADAR_COLORS.length) * 100}%` }, d)));
+
+    $('alertKeys').replaceChildren(
+      el('span', { class: 'badge', 'data-level': 'warning' }, '大雨'),
+      el('span', { class: 'badge', 'data-level': 'serious' }, '豪雨'),
+      el('span', { class: 'badge', 'data-level': 'critical' }, '大豪雨以上'),
+      el('span', { class: 'badge', 'data-level': 'neutral' }, '其他特報'));
+  }
+
+  // ---------- 行政區界 ----------
+
+  const BOUNDARY_SRC = {
+    towns: '../data/boundaries/towns-10t.json',      // 含 towns、counties
+    villages: '../data/boundaries/villages-10t.json', // 含 villages（較大，開啟時才載入）
+  };
+  const BOUNDARY_STYLE = {
+    counties: { color: '#1f2328', weight: 1.6, opacity: 0.85 },
+    towns: { color: '#3d444d', weight: 0.9, opacity: 0.75, dashArray: '4 3' },
+    villages: { color: '#59636e', weight: 0.6, opacity: 0.65 },
+  };
+  const BOUNDARY_LABEL = { counties: '縣市界', towns: '鄉鎮市區界', villages: '村里界' };
+  const boundaryLayers = {};
+  const topoCache = {};
+  const pending = new Set();
+
   function loadTopo(url) {
-    if (!topoCache[url]) {
-      topoCache[url] = loadJson(url).catch((err) => { delete topoCache[url]; throw err; });
-    }
+    if (!topoCache[url]) topoCache[url] = loadJson(url).catch((err) => { delete topoCache[url]; throw err; });
     return topoCache[url];
   }
 
-  /** 把 TopoJSON 的某個物件轉成「不重複的界線」（相鄰區只畫一條線），畫成不可點的線圖層。 */
+  /** 縣市與鄉鎮的面資料：用來判斷游標在哪個行政區、替警特報縣市上色。 */
+  async function loadAreas() {
+    const topo = await loadTopo(BOUNDARY_SRC.towns);
+    towns = topojson.feature(topo, topo.objects.towns).features.map((f) => ({
+      name: f.properties.TOWNNAME, county: normName(f.properties.COUNTYNAME), bbox: bboxOf(f.geometry), geom: f.geometry,
+    }));
+    for (const f of topojson.feature(topo, topo.objects.counties).features) {
+      countyFeatures.set(normName(f.properties.COUNTYNAME), f);
+    }
+  }
+
   async function buildBoundary(kind) {
-    const url = kind === 'villages' ? BOUNDARY_SRC.villages : BOUNDARY_SRC.towns;
-    const topo = await loadTopo(url);
-    const lines = topojson.mesh(topo, topo.objects[kind]);
-    return L.geoJSON(lines, {
+    const topo = await loadTopo(kind === 'villages' ? BOUNDARY_SRC.villages : BOUNDARY_SRC.towns);
+    return L.geoJSON(topojson.mesh(topo, topo.objects[kind]), {
       style: BOUNDARY_STYLE[kind], interactive: false, renderer: renderers[kind],
     });
   }
 
-  const BOUNDARY_LABEL = { counties: '縣市界', towns: '鄉鎮市區界', villages: '村里界' };
-  const pending = new Set();
-
   function updateLayerStatus(msg) {
     $('layerStatus').textContent = msg || (pending.size
-      ? `載入中：${[...pending].map((k) => BOUNDARY_LABEL[k]).join('、')}…` : '');
+      ? `載入中：${[...pending].map((k) => BOUNDARY_LABEL[k] || k).join('、')}…` : '');
   }
 
   async function toggleBoundary(kind, on) {
-    if (!on) {
-      if (boundaryLayers[kind]) map.removeLayer(boundaryLayers[kind]);
-      return;
-    }
+    if (!on) { if (boundaryLayers[kind]) map.removeLayer(boundaryLayers[kind]); return; }
     if (!boundaryLayers[kind]) {
-      pending.add(kind);
-      updateLayerStatus();
+      pending.add(kind); updateLayerStatus();
       try {
         boundaryLayers[kind] = await buildBoundary(kind);
       } catch (err) {
@@ -243,64 +355,410 @@
         updateLayerStatus(`${BOUNDARY_LABEL[kind]}載入失敗：${err.message}`);
         return;
       }
-      pending.delete(kind);
-      updateLayerStatus();
+      pending.delete(kind); updateLayerStatus();
     }
-    // 載入期間使用者可能又把勾勾取消了
-    if (layerInputs[kind].checked) boundaryLayers[kind].addTo(map);
+    if (layerInputs[kind].checked) boundaryLayers[kind].addTo(map); // 載入期間可能又被取消
   }
 
-  function toggleGroup(layer, on) {
-    if (on) layer.addTo(map); else map.removeLayer(layer);
+  function bboxOf(geom) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    const polys = geom.type === 'Polygon' ? [geom.coordinates] : geom.coordinates;
+    for (const poly of polys) for (const ring of poly) for (const [x, y] of ring) {
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+    }
+    return [x0, y0, x1, y1];
   }
+  /** 射線法判斷點是否在多邊形內（含洞，奇偶規則）。 */
+  function inGeom(geom, x, y) {
+    const polys = geom.type === 'Polygon' ? [geom.coordinates] : geom.coordinates;
+    let inside = false;
+    for (const poly of polys) for (const ring of poly) {
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const [xi, yi] = ring[i], [xj, yj] = ring[j];
+        if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+      }
+    }
+    return inside;
+  }
+  function townAt(lat, lon) {
+    if (!towns) return null;
+    for (const t of towns) {
+      const b = t.bbox;
+      if (lon < b[0] || lon > b[2] || lat < b[1] || lat > b[3]) continue;
+      if (inGeom(t.geom, lon, lat)) return t;
+    }
+    return null;
+  }
+
+  // ---------- 天氣警特報 ----------
+
+  function countyAlerts(name) {
+    return (alerts && alerts.counties[name]) || [];
+  }
+  function topLevel(items) {
+    let best = null;
+    for (const h of items) {
+      const lv = levelOf(h.phenomena);
+      if (!best || LEVEL_RANK[lv] > LEVEL_RANK[best]) best = lv;
+    }
+    return best;
+  }
+
+  function buildAlertLayer() {
+    alertLayer.clearLayers();
+    if (!alerts) return;
+    for (const [rawName, items] of Object.entries(alerts.counties)) {
+      const f = countyFeatures.get(normName(rawName));
+      if (!f) continue;
+      const lv = topLevel(items);
+      const color = LEVEL_COLOR[lv];
+      const rain = lv !== 'neutral';
+      if (rain) {
+        L.geoJSON(f, { style: { stroke: false, fillColor: color, fillOpacity: 0.22 }, interactive: false, renderer: renderers.alertFill })
+          .addTo(alertLayer);
+      }
+      if (rain) { // 白色外框墊底，黃橘色框線疊在同色系網格上才看得出來
+        L.geoJSON(f, { style: { color: '#ffffff', weight: 6, opacity: 0.9, fill: false }, interactive: false, renderer: renderers.alertLine })
+          .addTo(alertLayer);
+      }
+      L.geoJSON(f, {
+        style: { color, weight: rain ? 3 : 1.8, opacity: rain ? 1 : 0.8, fill: false },
+        interactive: false, renderer: renderers.alertLine,
+      }).addTo(alertLayer);
+    }
+  }
+
+  const ICONS = {
+    rain: 'M10 2.5c3.2 4.2 5.5 7.2 5.5 10.2a5.5 5.5 0 0 1-11 0C4.5 9.7 6.8 6.7 10 2.5z',
+    wind: 'M3 7.5h9.5a2.5 2.5 0 1 0-2.5-2.5M3 11h12.5a2.5 2.5 0 1 1-2.5 2.5M3 14.5h6',
+    other: 'M10 3 18 17H2L10 3zm0 5v4m0 2.5v.5',
+  };
+  function alertIcon(title, level) {
+    const kind = levelOf(title) !== 'neutral' ? 'rain' : /風/.test(title) ? 'wind' : 'other';
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 20 20');
+    svg.setAttribute('class', 'alert-icon');
+    svg.setAttribute('aria-hidden', 'true');
+    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    p.setAttribute('d', ICONS[kind]);
+    const c = LEVEL_COLOR[level];
+    if (kind === 'rain') p.setAttribute('fill', c);
+    else { p.setAttribute('fill', 'none'); p.setAttribute('stroke', c); p.setAttribute('stroke-width', '1.8'); p.setAttribute('stroke-linecap', 'round'); p.setAttribute('stroke-linejoin', 'round'); }
+    svg.append(p);
+    return svg;
+  }
+
+  /** 側欄的警特報清單。優先用 W-C0033-002 的內文；沒有時用縣市資料彙整。 */
+  function renderAlertList() {
+    const list = $('alertsList');
+    if (!alerts) {
+      list.replaceChildren(el('p', { class: 'empty' }, '目前沒有警特報資料（alerts.json 讀取失敗）。'));
+      $('tileAlerts').textContent = '–';
+      $('tileAlertsNote').textContent = '沒有資料';
+      return;
+    }
+    let reports = alerts.reports || [];
+    if (!reports.length) {
+      const byKind = new Map();
+      for (const [name, items] of Object.entries(alerts.counties)) {
+        for (const h of items) {
+          const title = h.phenomena + h.significance;
+          if (!byKind.has(title)) byKind.set(title, { title, start: h.start, end: h.end, areas: [], text: '' });
+          byKind.get(title).areas.push(name);
+        }
+      }
+      reports = [...byKind.values()];
+    }
+    reports = reports.slice().sort((a, b) => LEVEL_RANK[levelOf(b.title)] - LEVEL_RANK[levelOf(a.title)]);
+    $('alertsCount').textContent = reports.length || '';
+    if (!reports.length) {
+      list.replaceChildren(el('p', { class: 'empty' }, '目前沒有生效中的天氣警特報。'));
+    } else {
+      list.replaceChildren(...reports.map((r) => {
+        const level = levelOf(r.title);
+        return el('article', { class: 'alert', 'data-level': level },
+          el('div', { class: 'alert-head' }, alertIcon(r.title, level), el('span', { class: 'alert-title' }, r.title)),
+          el('div', { class: 'alert-time' },
+            r.start || r.end ? `${shortTime(r.start)} – ${shortTime(r.end)}` : '',
+            r.issued ? `（${shortTime(r.issued)} 發布）` : ''),
+          r.areas && r.areas.length ? el('div', { class: 'chips' }, r.areas.map((a) => el('button', {
+            type: 'button', class: 'chip', title: '移到這個縣市',
+            onclick: () => { const f = countyFeatures.get(normName(a)); if (f) map.flyToBounds(L.geoJSON(f).getBounds(), { padding: [30, 30], duration: 0.8 }); },
+          }, a))) : null,
+          r.text ? el('details', null, el('summary', null, '內容'), el('p', null, r.text)) : null);
+      }));
+    }
+
+    const rainCounties = Object.entries(alerts.counties).filter(([, v]) => topLevel(v) !== 'neutral');
+    const others = Object.keys(alerts.counties).length - rainCounties.length;
+    $('tileAlerts').textContent = rainCounties.length;
+    $('tileAlertsNote').textContent = rainCounties.length
+      ? `縣市・${shortTime(alerts.generated_at)} 更新`
+      : (others ? `另有 ${others} 縣市其他特報` : '目前沒有');
+  }
+
+  // ---------- 雷達回波 ----------
+
+  const mercY = (lat) => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
+  const invMercY = (y) => (Math.atan(Math.exp(y)) * 360) / Math.PI - 90;
+
+  /** 下載原圖 → 只留色標上的顏色（去掉底圖、海岸線、文字）→ 從經緯度網格轉成 Web Mercator。 */
+  async function buildRadar(info) {
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = `../data/${info.image}?t=${encodeURIComponent(info.obs_time || '')}`;
+    await img.decode();
+    const W = img.naturalWidth, H = img.naturalHeight;
+    const src = document.createElement('canvas');
+    src.width = W; src.height = H;
+    const sctx = src.getContext('2d', { willReadFrequently: true });
+    sctx.drawImage(img, 0, 0);
+    const px = sctx.getImageData(0, 0, W, H).data;
+
+    const lut = new Map(RADAR_COLORS.map((hex, i) => [parseInt(hex.slice(1), 16), i]));
+    const rgb = RADAR_COLORS.map((hex) => [1, 3, 5].map((o) => parseInt(hex.slice(o, o + 2), 16)));
+    const [lon0, lon1] = info.lon, [lat0, lat1] = info.lat;
+    const yN = mercY(lat1), yS = mercY(lat0);
+    const w = Math.round(W / 2);
+    const h = Math.round((w * (yN - yS)) / (((lon1 - lon0) * Math.PI) / 180));
+    const out = new ImageData(w, h);
+    const grid = new Uint8Array(w * h).fill(255);
+    const masks = RADAR_MASKS.map((m) => [m.x0 * W, m.y0 * H, m.x1 * W, m.y1 * H]);
+    const masked = (x, y) => masks.some(([a, b, c, d]) => x >= a && x < c && y >= b && y < d);
+    for (let j = 0; j < h; j++) {
+      const lat = invMercY(yN - ((j + 0.5) / h) * (yN - yS));
+      const sy = Math.min(H - 1, Math.floor(((lat1 - lat) / (lat1 - lat0)) * H));
+      for (let i = 0; i < w; i++) {
+        const sx = Math.min(W - 1, Math.floor(((i + 0.5) / w) * W));
+        if (masked(sx, sy)) continue;
+        const o = (sy * W + sx) * 4;
+        const idx = lut.get((px[o] << 16) | (px[o + 1] << 8) | px[o + 2]);
+        if (idx === undefined) continue;
+        const q = j * w + i;
+        grid[q] = idx;
+        const c = rgb[idx];
+        out.data[q * 4] = c[0]; out.data[q * 4 + 1] = c[1]; out.data[q * 4 + 2] = c[2]; out.data[q * 4 + 3] = 255;
+      }
+    }
+    fillThinGaps(grid, w, h);
+    for (let q = 0; q < w * h; q++) {
+      if (grid[q] === 255 || out.data[q * 4 + 3]) continue;
+      const c = rgb[grid[q]];
+      out.data[q * 4] = c[0]; out.data[q * 4 + 1] = c[1]; out.data[q * 4 + 2] = c[2]; out.data[q * 4 + 3] = 255;
+    }
+    const dst = document.createElement('canvas');
+    dst.width = w; dst.height = h;
+    dst.getContext('2d').putImageData(out, 0, 0);
+    const blob = await new Promise((ok) => dst.toBlob(ok, 'image/png'));
+    const overlay = L.imageOverlay(URL.createObjectURL(blob), [[lat0, lon0], [lat1, lon1]], {
+      opacity: 0.75, pane: 'radar', interactive: false,
+    });
+    return { overlay, grid, w, h, yN, yS, info };
+  }
+
+  /** 原圖的經緯網格線、海岸線、縣市界會在回波裡留下 1–2 像素寬的空隙：兩側都有回波就用左（上）側的值補上。 */
+  function fillThinGaps(grid, w, h) {
+    const src = grid.slice();
+    const at = (i, j) => (i < 0 || j < 0 || i >= w || j >= h ? 255 : src[j * w + i]);
+    for (let j = 0; j < h; j++) {
+      for (let i = 0; i < w; i++) {
+        if (src[j * w + i] !== 255) continue;
+        let v = 255;
+        for (const [di, dj] of [[1, 0], [0, 1]]) {
+          const a = at(i - di, j - dj) !== 255 ? at(i - di, j - dj) : at(i - 2 * di, j - 2 * dj);
+          const b = at(i + di, j + dj) !== 255 ? at(i + di, j + dj) : at(i + 2 * di, j + 2 * dj);
+          if (a !== 255 && b !== 255) { v = a; break; }
+        }
+        if (v !== 255) grid[j * w + i] = v;
+      }
+    }
+  }
+
+  function radarAt(lat, lon) {
+    if (!radar || !map.hasLayer(radar.overlay)) return null;
+    const { info, w, h, yN, yS } = radar;
+    if (lon < info.lon[0] || lon > info.lon[1] || lat < info.lat[0] || lat > info.lat[1]) return null;
+    const i = Math.floor(((lon - info.lon[0]) / (info.lon[1] - info.lon[0])) * w);
+    const j = Math.floor(((yN - mercY(lat)) / (yN - yS)) * h);
+    const v = radar.grid[Math.min(h - 1, j) * w + Math.min(w - 1, i)];
+    return v === 255 ? undefined : v; // undefined = 範圍內但沒有回波
+  }
+
+  let radarLoading = null;
+  async function toggleRadar(on) {
+    $('radarLegend').hidden = !on;
+    if (!on) { if (radar) map.removeLayer(radar.overlay); return; }
+    if (!radarInfo) {
+      layerInputs.radar.checked = false; $('radarLegend').hidden = true;
+      updateLayerStatus('沒有雷達資料（radar.json 讀取失敗）。');
+      return;
+    }
+    if (!radar) {
+      pending.add('radar'); updateLayerStatus('載入中：雷達回波…');
+      try {
+        radar = await (radarLoading || (radarLoading = buildRadar(radarInfo)));
+      } catch (err) {
+        radarLoading = null; pending.delete('radar');
+        layerInputs.radar.checked = false; $('radarLegend').hidden = true;
+        updateLayerStatus(`雷達回波載入失敗：${err.message}`);
+        return;
+      }
+      pending.delete('radar'); updateLayerStatus();
+    }
+    if (layerInputs.radar.checked) radar.overlay.addTo(map);
+  }
+
+  // ---------- 查詢某一點（滑鼠移過、點擊） ----------
+
+  function infoAt(latlng) {
+    const res = Number(radioValue('res'));
+    const cell = h3.latLngToCell(latlng.lat, latlng.lng, res);
+    const hit = cellValues.get(cell);
+    const t = townAt(latlng.lat, latlng.lng);
+    return {
+      cell, hit, town: t, dbz: radarAt(latlng.lat, latlng.lng),
+      alerts: t ? countyAlerts(t.county) : [],
+    };
+  }
+
+  function infoNodes(info, station) {
+    const period = radioValue('period');
+    const place = station ? `${station.name}（${station.county}${station.town}）`
+      : info.town ? `${info.town.county} ${info.town.name}` : '台灣本島以外';
+    const nodes = [el('div', { class: 'pop-place' }, place)];
+    if (station) {
+      nodes.push(el('div', { class: 'pop-big' }, fmt(station.rain[period]), el('small', null, `mm・${PERIOD_LABEL[period]}`)));
+    } else if (info.hit) {
+      nodes.push(el('div', { class: 'pop-big' }, fmt(info.hit.value), el('small', null, `mm・${PERIOD_LABEL[period]}估計`)),
+        el('div', { class: 'pop-muted' }, `參考 ${info.hit.n} 站`));
+    } else {
+      nodes.push(el('div', { class: 'pop-muted' }, '這一格沒有雨量估計（超出內插半徑）'));
+    }
+    if (info.dbz !== null) nodes.push(el('div', { class: 'pop-muted' }, `雷達回波：${info.dbz === undefined ? '無' : `${info.dbz} dBZ`}`));
+    if (info.alerts.length) {
+      nodes.push(el('div', { class: 'chips' }, info.alerts.map((h) =>
+        el('span', { class: 'badge', 'data-level': levelOf(h.phenomena) }, h.phenomena + h.significance))));
+    }
+    return nodes;
+  }
+
+  function openInfoPopup(latlng, station) {
+    const info = infoAt(latlng);
+    L.popup({ maxWidth: 260 }).setLatLng(latlng).setContent(el('div', null, infoNodes(info, station))).openOn(map);
+  }
+
+  let hoverFrame = 0;
+  function onHover(e) {
+    if (hoverFrame) return;
+    hoverFrame = requestAnimationFrame(() => {
+      hoverFrame = 0;
+      if (!data) return;
+      const info = infoAt(e.latlng);
+      const period = radioValue('period');
+      const box = $('readout');
+      const rows = [el('div', { class: 'r-place' }, info.town ? `${info.town.county} ${info.town.name}` : '台灣本島以外')];
+      rows.push(el('div', { class: 'r-row' }, `${PERIOD_LABEL[period]}估計`,
+        el('b', null, info.hit ? `${fmt(info.hit.value)} mm` : '–')));
+      if (info.dbz !== null) rows.push(el('div', { class: 'r-row' }, '雷達回波', el('b', null, info.dbz === undefined ? '無' : `${info.dbz} dBZ`)));
+      if (info.alerts.length) {
+        rows.push(el('div', { class: 'r-alerts' }, info.alerts.map((h) =>
+          el('span', { class: 'badge', 'data-level': levelOf(h.phenomena) }, h.phenomena + h.significance))));
+      }
+      box.replaceChildren(...rows);
+      box.hidden = false;
+    });
+  }
+
+  // ---------- 圖層開關 ----------
 
   const layerInputs = {
-    hex: $('layerHex'), stations: $('layerStations'),
+    hex: $('layerHex'), radar: $('layerRadar'), alerts: $('layerAlerts'), stations: $('layerStations'),
     counties: $('layerCounties'), towns: $('layerTowns'), villages: $('layerVillages'),
   };
+  function toggleGroup(layer, on) { if (on) layer.addTo(map); else map.removeLayer(layer); }
 
   function initLayers() {
-    const basemapSel = $('basemap');
-    setBasemap(basemapSel.value);
-    basemapSel.addEventListener('change', () => setBasemap(basemapSel.value));
+    const sel = $('basemap');
+    setBasemap(sel.value);
+    sel.addEventListener('change', () => setBasemap(sel.value));
+    map.attributionControl.setPrefix(false);
+    map.attributionControl.addAttribution('行政區界：<a href="https://data.gov.tw/dataset/7438">內政部</a>');
 
-    map.attributionControl.addAttribution(
-      '行政區界：<a href="https://data.gov.tw/dataset/7438">內政部</a>（政府資料開放授權條款）');
+    const simple = { hex: hexLayer, stations: stationLayer };
+    for (const [k, layer] of Object.entries(simple)) {
+      layerInputs[k].addEventListener('change', (e) => toggleGroup(layer, e.target.checked));
+      toggleGroup(layer, layerInputs[k].checked);
+    }
+    $('rainLegend').hidden = !layerInputs.hex.checked;
+    layerInputs.hex.addEventListener('change', (e) => { $('rainLegend').hidden = !e.target.checked; });
 
-    layerInputs.hex.addEventListener('change', (e) => toggleGroup(hexLayer, e.target.checked));
-    layerInputs.stations.addEventListener('change', (e) => toggleGroup(stationLayer, e.target.checked));
-    toggleGroup(hexLayer, layerInputs.hex.checked);
-    toggleGroup(stationLayer, layerInputs.stations.checked);
+    layerInputs.alerts.addEventListener('change', (e) => {
+      toggleGroup(alertLayer, e.target.checked);
+      $('alertLegend').hidden = !e.target.checked;
+    });
+    layerInputs.radar.addEventListener('change', (e) => toggleRadar(e.target.checked));
     for (const kind of ['counties', 'towns', 'villages']) {
       layerInputs[kind].addEventListener('change', (e) => toggleBoundary(kind, e.target.checked));
       if (layerInputs[kind].checked) toggleBoundary(kind, true);
     }
   }
 
-  // ---------- 工具 ----------
-
-  function periodLabel(p) {
-    return { '10m': '10 分鐘', '1h': '1 小時', '3h': '3 小時', '6h': '6 小時', '12h': '12 小時', '24h': '24 小時' }[p] || p;
+  function initPanelToggle() {
+    const btn = $('panelToggle');
+    btn.addEventListener('click', () => {
+      const collapsed = document.body.classList.toggle('panel-collapsed');
+      btn.setAttribute('aria-expanded', String(!collapsed));
+      setTimeout(() => map.invalidateSize(), 280);
+    });
   }
-  function escapeHtml(s) {
-    return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  // ---------- 啟動 ----------
+
+  function renderFreshness() {
+    const box = $('freshness');
+    if (data.sample) {
+      box.className = 'freshness stale';
+      $('freshText').textContent = '範例資料';
+      return;
+    }
+    const t = Date.parse(data.obs_time);
+    const ageMin = (Date.now() - t) / 60000;
+    box.className = `freshness ${ageMin <= 40 ? 'live' : 'stale'}`;
+    $('freshText').textContent = Number.isFinite(t)
+      ? `雨量觀測 ${shortTime(data.obs_time)}${ageMin > 40 ? `（${Math.round(ageMin / 60) || 1} 小時前）` : ''}`
+      : `雨量觀測時間不明`;
   }
 
-  async function loadJson(url) {
-    const r = await fetch(url, { cache: 'no-store' });
-    if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-    return r.json();
+  function renderFooter() {
+    const parts = [
+      '資料來源：中央氣象署開放資料（',
+      el('a', { href: 'https://opendata.cwa.gov.tw/dataset/observation/O-A0002-001', target: '_blank', rel: 'noopener' }, 'O-A0002-001'),
+      ' 自動雨量站、W-C0033 天氣警特報、O-A0058-003 雷達整合回波圖）。',
+      '網格值為測站內插估計，未考慮地形，僅供參考。',
+    ];
+    $('foot').replaceChildren(...parts);
   }
 
   async function init() {
-    renderLegend();
+    renderLegends();
     initLayers();
+    initPanelToggle();
+    renderFooter();
+
     const params = new URLSearchParams(location.search);
     const src = params.get('data');
+    const areasReady = loadAreas().catch((err) => updateLayerStatus(`行政區資料載入失敗：${err.message}`));
+    const alertsReady = loadJson('../data/alerts.json').then((a) => { alerts = a; }).catch(() => { alerts = null; });
+    loadJson('../data/radar.json').then((r) => {
+      radarInfo = r;
+      $('radarTime').textContent = shortTime(r.obs_time);
+      if (layerInputs.radar.checked) toggleRadar(true);
+    }).catch(() => { $('radarTime').textContent = '無資料'; });
+
     try {
       data = await loadJson(src || '../data/latest.json');
     } catch (err) {
-      if (src) { $('meta').textContent = `讀取失敗：${err.message}`; return; }
+      if (src) { $('freshText').textContent = `讀取失敗：${err.message}`; return; }
       data = await loadJson('../data/sample.json');
     }
     if (data.sample) {
@@ -308,17 +766,27 @@
       b.hidden = false;
       b.textContent = '目前顯示的是合成範例資料，不是真實觀測。';
     }
-    $('meta').innerHTML = `觀測時間：${escapeHtml(data.obs_time || '未知')}<br>` +
-      `資料來源：${escapeHtml(data.source || '')}`;
+    renderFreshness();
 
-    // 縮放到所有測站的範圍
-    if (data.stations.length) {
-      map.fitBounds(data.stations.map((s) => [s.lat, s.lon]), { padding: [20, 20] });
+    const home = data.stations.filter((s) => s.lon >= HOME_BOX.lon[0] && s.lon <= HOME_BOX.lon[1]
+      && s.lat >= HOME_BOX.lat[0] && s.lat <= HOME_BOX.lat[1]);
+    const pts = (home.length ? home : data.stations).map((s) => [s.lat, s.lon]);
+    if (pts.length) map.fitBounds(pts, { padding: [24, 24] });
+    for (const name of ['period', 'res', 'method']) {
+      for (const r of document.querySelectorAll(`input[name="${name}"]`)) r.addEventListener('change', render);
     }
-    for (const el of Object.values(ui)) {
-      if (el && el.tagName !== 'OUTPUT') el.addEventListener('input', render);
-    }
+    $('radius').addEventListener('input', render);
+    $('opacity').addEventListener('input', render);
     render();
+
+    map.on('click', (e) => openInfoPopup(e.latlng));
+    map.on('mousemove', onHover);
+    map.on('mouseout', () => { $('readout').hidden = true; });
+
+    await Promise.all([areasReady, alertsReady]);
+    buildAlertLayer();
+    renderAlertList();
+    if (layerInputs.alerts.checked) { alertLayer.addTo(map); $('alertLegend').hidden = false; }
   }
 
   init();
