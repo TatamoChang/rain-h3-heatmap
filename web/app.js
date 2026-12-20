@@ -224,6 +224,7 @@
     renderTiles(ranked, period);
     renderRank(ranked.slice(0, 10), period);
     $('rainLegendTitle').textContent = `${PERIOD_LABEL[period]}累積雨量（mm）`;
+    renderPlace();
   }
 
   /** 測站點大小跟著縮放：全台視野時一千多站會擠成一團，所以畫小一點。 */
@@ -587,7 +588,7 @@
   let radarLoading = null;
   async function toggleRadar(on) {
     $('radarLegend').hidden = !on;
-    if (!on) { if (radar) map.removeLayer(radar.overlay); return; }
+    if (!on) { if (radar) map.removeLayer(radar.overlay); renderPlace(); return; }
     if (!radarInfo) {
       layerInputs.radar.checked = false; $('radarLegend').hidden = true;
       updateLayerStatus('沒有雷達資料（radar.json 讀取失敗）。');
@@ -606,6 +607,7 @@
       pending.delete('radar'); updateLayerStatus();
     }
     if (layerInputs.radar.checked) radar.overlay.addTo(map);
+    renderPlace();
   }
 
   // ---------- 查詢某一點（滑鼠移過、點擊） ----------
@@ -667,6 +669,252 @@
       box.replaceChildren(...rows);
       box.hidden = false;
     });
+  }
+
+  // ---------- 我的位置（定位、地圖選點、選行政區） ----------
+
+  const PLACE_KEY = 'rain-h3:place';
+  const TW_BOX = { lon: [118, 123.5], lat: [21.5, 26.6] }; // 含金門、馬祖、蘭嶼
+  const PERIODS = ['10m', '1h', '3h', '6h', '12h', '24h'];
+  const PERIOD_SHORT = { '10m': '10 分', '1h': '1 時', '3h': '3 時', '6h': '6 時', '12h': '12 時', '24h': '24 時' };
+  let place = null;      // { lat, lon, source: 'gps'|'pick'|'area'|'link', label?, accuracy? }
+  let placeMarker = null;
+  let placeCircle = null;
+  let picking = false;
+
+  const pinIcon = L.divIcon({
+    className: 'place-pin', iconSize: [28, 38], iconAnchor: [14, 37],
+    html: '<svg viewBox="0 0 28 38" width="28" height="38"><path d="M14 37S2 23.5 2 13.5a12 12 0 0 1 24 0C26 23.5 14 37 14 37z" fill="#257de0" stroke="#fff" stroke-width="2.5"/><circle cx="14" cy="13.5" r="4.5" fill="#fff"/></svg>',
+  });
+
+  /** 單點的反距離加權估計（和網格同樣的權重與半徑，只是改用該點本身而不是格中心）。 */
+  function estimateAt(lat, lon, period, radiusKm) {
+    let sw = 0, swv = 0, n = 0;
+    for (const s of data.stations) {
+      const v = s.rain && s.rain[period];
+      if (v == null) continue;
+      const d = h3.greatCircleDistance([lat, lon], [s.lat, s.lon], 'km');
+      if (d > radiusKm) continue;
+      if (d < 0.05) return { value: v, n: 1 };
+      const w = 1 / (d * d);
+      sw += w; swv += w * v; n++;
+    }
+    return n ? { value: swv / sw, n } : null;
+  }
+
+  function nearestStations(lat, lon, period, k) {
+    return data.stations
+      .filter((s) => s.rain && s.rain[period] != null)
+      .map((s) => ({ s, d: h3.greatCircleDistance([lat, lon], [s.lat, s.lon], 'km') }))
+      .sort((a, b) => a.d - b.d)
+      .slice(0, k);
+  }
+
+  function setPlace(p, { fly = true, save = true } = {}) {
+    place = p;
+    const ll = L.latLng(p.lat, p.lon);
+    if (!placeMarker) {
+      placeMarker = L.marker(ll, { icon: pinIcon, draggable: true, keyboard: true, title: '我的位置（可拖曳）', zIndexOffset: 1000 })
+        .on('dragend', () => {
+          const m = placeMarker.getLatLng();
+          setPlace({ lat: m.lat, lon: m.lng, source: 'pick' }, { fly: false });
+        })
+        .on('click', () => openInfoPopup(placeMarker.getLatLng()));
+    }
+    placeMarker.setLatLng(ll).addTo(map);
+    if (placeCircle) { map.removeLayer(placeCircle); placeCircle = null; }
+    if (p.accuracy && p.accuracy > 30) {
+      placeCircle = L.circle(ll, {
+        radius: p.accuracy, color: '#257de0', weight: 1, fillColor: '#257de0', fillOpacity: 0.08,
+        interactive: false, renderer: renderers.stations,
+      }).addTo(map);
+    }
+    if (fly) {
+      if (p.bounds) map.flyToBounds(p.bounds, { padding: [40, 40], maxZoom: 13, duration: 0.8 });
+      else map.flyTo(ll, Math.max(map.getZoom(), 12), { duration: 0.8 });
+    }
+    if (save) {
+      try { localStorage.setItem(PLACE_KEY, JSON.stringify({ lat: p.lat, lon: p.lon, source: p.source, label: p.label })); } catch (e) { /* 私密模式等情況存不了，不影響使用 */ }
+    }
+    syncAreaSelects();
+    $('placeStatus').textContent = '';
+    renderPlace();
+  }
+
+  function clearPlace() {
+    place = null;
+    if (placeMarker) map.removeLayer(placeMarker);
+    if (placeCircle) { map.removeLayer(placeCircle); placeCircle = null; }
+    try { localStorage.removeItem(PLACE_KEY); } catch (e) { /* 同上 */ }
+    $('selCounty').value = ''; fillTowns('');
+    $('placeBody').hidden = true;
+  }
+
+  function renderPlace() {
+    const body = $('placeBody');
+    if (!place || !data) { body.hidden = true; return; }
+    const { lat, lon } = place;
+    const period = radioValue('period');
+    const radius = Number($('radius').value);
+    const t = townAt(lat, lon);
+    const inTw = lon >= TW_BOX.lon[0] && lon <= TW_BOX.lon[1] && lat >= TW_BOX.lat[0] && lat <= TW_BOX.lat[1];
+    const name = t ? `${t.county} ${t.name}` : place.label || (inTw ? '台灣海域' : '台灣範圍以外');
+    const src = { gps: place.accuracy ? `定位 ±${Math.round(place.accuracy)} m` : '定位', pick: '地圖選點', area: '行政區', link: '網址指定' }[place.source] || '';
+
+    const nodes = [el('div', { class: 'place-head' }, el('span', { class: 'place-name' }, name), el('span', { class: 'place-src' }, src))];
+    const alertsHere = t ? countyAlerts(t.county) : [];
+    if (alertsHere.length) {
+      nodes.push(el('div', { class: 'chips' }, alertsHere.map((h) =>
+        el('span', { class: 'badge', 'data-level': levelOf(h.phenomena) }, h.phenomena + h.significance))));
+    }
+    if (!inTw) {
+      nodes.push(el('p', { class: 'hint' }, '這個位置不在台灣範圍內，沒有雨量估計。'));
+    } else {
+      nodes.push(el('div', { class: 'place-periods', role: 'list', 'aria-label': '各時段估計累積雨量（mm）' }, PERIODS.map((p) => {
+        const est = estimateAt(lat, lon, p, radius);
+        const bi = est ? binIndex(est.value) : -1;
+        return el('div', {
+          class: `pp${p === period ? ' on' : ''}`, role: 'listitem',
+          style: bi >= 0 ? `--sw:${BINS[bi][1]}` : null,
+          title: est ? `${PERIOD_LABEL[p]}估計 ${fmt(est.value)} mm（參考 ${est.n} 站）` : `${PERIOD_LABEL[p]}：半徑 ${radius} km 內沒有測站`,
+        }, el('div', { class: 'pp-label' }, PERIOD_SHORT[p]), el('div', { class: 'pp-value' }, est ? fmt(est.value) : '–'));
+      })));
+      nodes.push(el('div', { class: 'hint' }, `單位 mm・半徑 ${radius} km 內測站反距離加權估計`));
+
+      const dbz = radarAt(lat, lon);
+      nodes.push(el('div', { class: 'place-line' }, '雷達回波',
+        dbz === null
+          ? el('button', { type: 'button', class: 'btn btn-ghost', onclick: () => { layerInputs.radar.checked = true; toggleRadar(true); } }, '開啟雷達圖層查看')
+          : el('b', null, dbz === undefined ? '無回波' : `${dbz} dBZ`)));
+
+      const near = nearestStations(lat, lon, period, 3);
+      if (near.length) {
+        nodes.push(el('div', { class: 'place-line' }, `最近測站・${PERIOD_LABEL[period]}`, ''));
+        nodes.push(el('table', { class: 'near' }, el('tbody', null, near.map(({ s, d }) => el('tr', {
+          tabindex: 0, style: 'cursor:pointer', onclick: () => focusStation(s),
+          onkeydown: (e) => { if (e.key === 'Enter') focusStation(s); },
+        }, el('td', null, s.name, el('span', { class: 'dist' }, `${d < 10 ? d.toFixed(1) : Math.round(d)} km`)),
+        el('td', { class: 'num' }, `${fmt(s.rain[period])} mm`))))));
+      }
+    }
+    nodes.push(el('div', { class: 'place-foot' },
+      el('button', { type: 'button', class: 'btn btn-ghost', onclick: () => map.flyTo([lat, lon], Math.max(map.getZoom(), 12), { duration: 0.8 }) }, '移到這裡'),
+      el('button', { type: 'button', class: 'btn btn-ghost', onclick: clearPlace }, '清除位置')));
+    body.replaceChildren(...nodes);
+    body.hidden = false;
+  }
+
+  function locate() {
+    const status = $('placeStatus');
+    if (!('geolocation' in navigator)) { status.textContent = '這個瀏覽器不支援定位，請改用地圖選點或選擇行政區。'; return; }
+    if (!window.isSecureContext) { status.textContent = '定位需要 https 網址，請改用地圖選點或選擇行政區。'; return; }
+    const btns = [$('btnLocate'), $('mapLocate')];
+    btns.forEach((b) => b.classList.add('busy'));
+    status.textContent = '定位中…';
+    navigator.geolocation.getCurrentPosition((pos) => {
+      btns.forEach((b) => b.classList.remove('busy'));
+      setPlace({ lat: pos.coords.latitude, lon: pos.coords.longitude, accuracy: pos.coords.accuracy, source: 'gps' });
+    }, (err) => {
+      btns.forEach((b) => b.classList.remove('busy'));
+      status.textContent = {
+        1: '定位權限被拒絕。請在瀏覽器的網站設定允許定位，或改用地圖選點、選擇行政區。',
+        2: '目前無法取得位置（訊號不足或裝置關閉定位），請改用地圖選點或選擇行政區。',
+        3: '定位逾時，請再試一次，或改用地圖選點。',
+      }[err.code] || `定位失敗：${err.message}`;
+    }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 });
+  }
+
+  function setPicking(on) {
+    picking = on;
+    $('btnPick').setAttribute('aria-pressed', String(on));
+    $('map').classList.toggle('picking', on);
+    $('pickHint').hidden = !on;
+    if (on && document.body.classList.contains('panel-collapsed') === false && window.matchMedia('(max-width: 760px)').matches) {
+      $('map').scrollIntoView({ block: 'start' });
+    }
+  }
+
+  /** 行政區代表點：最大那塊多邊形外環的重心；落在區外（形狀太彎）時改用區內測站或外框中心。 */
+  function areaPoint(t) {
+    const polys = t.geom.type === 'Polygon' ? [t.geom.coordinates] : t.geom.coordinates;
+    let best = null, bestA = 0;
+    for (const poly of polys) {
+      const ring = poly[0];
+      let a = 0, cx = 0, cy = 0;
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const f = ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
+        a += f; cx += (ring[j][0] + ring[i][0]) * f; cy += (ring[j][1] + ring[i][1]) * f;
+      }
+      if (Math.abs(a) > bestA) { bestA = Math.abs(a); best = [cx / (3 * a), cy / (3 * a)]; }
+    }
+    if (best && inGeom(t.geom, best[0], best[1])) return { lat: best[1], lon: best[0] };
+    const st = data && data.stations.find((s) => inGeom(t.geom, s.lon, s.lat));
+    if (st) return { lat: st.lat, lon: st.lon };
+    return { lat: (t.bbox[1] + t.bbox[3]) / 2, lon: (t.bbox[0] + t.bbox[2]) / 2 };
+  }
+
+  function fillTowns(county) {
+    const sel = $('selTown');
+    const list = towns ? towns.filter((t) => t.county === county).sort((a, b) => a.name.localeCompare(b.name, 'zh-Hant')) : [];
+    sel.replaceChildren(el('option', { value: '' }, '鄉鎮市區'), ...list.map((t) => el('option', { value: t.name }, t.name)));
+    sel.disabled = !list.length;
+  }
+
+  function syncAreaSelects() {
+    if (!place || !towns) return;
+    const t = townAt(place.lat, place.lon);
+    if (!t) return;
+    if ($('selCounty').value !== t.county) { $('selCounty').value = t.county; fillTowns(t.county); }
+    $('selTown').value = t.name;
+  }
+
+  // 縣市排序：北到南、離島最後（照內政部縣市代碼的習慣順序）
+  const COUNTY_ORDER = ['基隆市', '臺北市', '新北市', '桃園市', '新竹市', '新竹縣', '苗栗縣', '臺中市', '彰化縣', '南投縣', '雲林縣',
+    '嘉義市', '嘉義縣', '臺南市', '高雄市', '屏東縣', '宜蘭縣', '花蓮縣', '臺東縣', '澎湖縣', '金門縣', '連江縣'];
+
+  function initPlace() {
+    $('btnLocate').addEventListener('click', locate);
+    $('mapLocate').addEventListener('click', locate);
+    $('btnPick').addEventListener('click', () => setPicking(!picking));
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && picking) setPicking(false); });
+
+    $('selCounty').addEventListener('change', (e) => {
+      fillTowns(e.target.value);
+      const f = countyFeatures.get(e.target.value);
+      if (f) map.flyToBounds(L.geoJSON(f).getBounds(), { padding: [30, 30], duration: 0.8 });
+    });
+    $('selTown').addEventListener('change', (e) => {
+      const t = towns && towns.find((x) => x.county === $('selCounty').value && x.name === e.target.value);
+      if (!t) return;
+      const pt = areaPoint(t);
+      const b = t.bbox;
+      setPlace({ ...pt, source: 'area', label: `${t.county} ${t.name}`, bounds: [[b[1], b[0]], [b[3], b[2]]] });
+    });
+  }
+
+  /** 行政區資料載入後才能填選單、判斷位置所在的鄉鎮。 */
+  function placeAreasReady() {
+    const counties = [...new Set(towns.map((t) => t.county))]
+      .sort((a, b) => (COUNTY_ORDER.indexOf(a) + 1 || 99) - (COUNTY_ORDER.indexOf(b) + 1 || 99));
+    $('selCounty').replaceChildren(el('option', { value: '' }, '選擇縣市'), ...counties.map((c) => el('option', { value: c }, c)));
+    syncAreaSelects();
+    renderPlace();
+  }
+
+  /** 開啟頁面時的位置：網址 ?at=緯度,經度 優先，其次是上次存的位置。不會自動跳出定位權限要求。 */
+  function restorePlace() {
+    const at = new URLSearchParams(location.search).get('at');
+    if (at) {
+      const [lat, lon] = at.split(',').map(Number);
+      if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+        setPlace({ lat, lon, source: 'link' }, { save: false });
+        return;
+      }
+    }
+    try {
+      const saved = JSON.parse(localStorage.getItem(PLACE_KEY) || 'null');
+      if (saved && Number.isFinite(saved.lat) && Number.isFinite(saved.lon)) setPlace(saved, { fly: false, save: false });
+    } catch (e) { /* 存的資料壞掉就略過 */ }
   }
 
   // ---------- 圖層開關 ----------
@@ -743,6 +991,7 @@
     renderLegends();
     initLayers();
     initPanelToggle();
+    initPlace();
     renderFooter();
 
     const params = new URLSearchParams(location.search);
@@ -779,13 +1028,19 @@
     $('opacity').addEventListener('input', render);
     render();
 
-    map.on('click', (e) => openInfoPopup(e.latlng));
+    map.on('click', (e) => {
+      if (picking) { setPicking(false); setPlace({ lat: e.latlng.lat, lon: e.latlng.lng, source: 'pick' }, { fly: false }); return; }
+      openInfoPopup(e.latlng);
+    });
+    restorePlace();
     map.on('mousemove', onHover);
     map.on('mouseout', () => { $('readout').hidden = true; });
 
     await Promise.all([areasReady, alertsReady]);
+    if (towns) placeAreasReady();
     buildAlertLayer();
     renderAlertList();
+    renderPlace();
     if (layerInputs.alerts.checked) { alertLayer.addTo(map); $('alertLegend').hidden = false; }
   }
 

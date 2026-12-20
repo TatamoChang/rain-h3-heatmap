@@ -42,6 +42,26 @@
         </div>
       </section>
 
+      <section class="card" id="placeCard">
+        <h2>我的位置</h2>
+        <div class="place-actions">
+          <button type="button" class="btn" id="btnLocate">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.2" fill="currentColor"/><circle cx="10" cy="10" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 1.5v3M10 15.5v3M1.5 10h3M15.5 10h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            目前位置
+          </button>
+          <button type="button" class="btn" id="btnPick" aria-pressed="false">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 18s-5.5-5.4-5.5-9.5a5.5 5.5 0 0 1 11 0C15.5 12.6 10 18 10 18z" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="10" cy="8.5" r="2" fill="currentColor"/></svg>
+            在地圖上選點
+          </button>
+        </div>
+        <div class="place-select">
+          <select id="selCounty" aria-label="選擇縣市"><option value="">選擇縣市</option></select>
+          <select id="selTown" aria-label="選擇鄉鎮市區" disabled><option value="">鄉鎮市區</option></select>
+        </div>
+        <div id="placeStatus" class="status-line" role="status"></div>
+        <div id="placeBody" class="place-body" hidden></div>
+      </section>
+
       <section class="card">
         <h2>累積時段</h2>
         <div class="seg" role="radiogroup" aria-label="累積時段" id="period">
@@ -127,6 +147,10 @@
       <button id="panelToggle" class="map-btn" type="button" aria-controls="panel" aria-expanded="true" title="收合／展開面板">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4.5 7 10l5.5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
+      <button id="mapLocate" class="map-btn map-btn-2" type="button" title="定位到目前位置" aria-label="定位到目前位置">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.2" fill="currentColor"/><circle cx="10" cy="10" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 1.5v3M10 15.5v3M1.5 10h3M15.5 10h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      </button>
+      <div id="pickHint" class="pick-hint" hidden>點地圖選擇位置（按 Esc 取消）</div>
       <div id="readout" class="readout" hidden></div>
       <div id="legends" class="legends">
         <div class="legend" id="rainLegend">

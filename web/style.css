@@ -188,6 +188,40 @@ input[type=range] { width: 100%; accent-color: var(--accent); margin: 2px 0 0; }
 .alert summary { cursor: pointer; color: var(--accent); font-size: 12px; }
 .alert details p { white-space: pre-line; margin: 6px 0 0; }
 
+/* 我的位置 */
+.place-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; font: inherit; font-size: 13px;
+  color: var(--ink); background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+  padding: 6px 8px; cursor: pointer;
+}
+.btn svg { width: 16px; height: 16px; color: var(--accent); flex: none; }
+.btn:hover { border-color: var(--ink-3); }
+.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.btn[aria-pressed="true"], .btn.busy { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.btn-ghost { background: transparent; border-color: transparent; color: var(--accent); padding: 2px 4px; font-size: 12px; }
+.place-select { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
+.place-body { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--hairline); }
+.place-head { display: flex; align-items: baseline; gap: 8px; }
+.place-name { font-weight: 700; font-size: 15px; flex: 1; min-width: 0; }
+.place-src { font-size: 11.5px; color: var(--ink-3); white-space: nowrap; }
+.place-periods { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; margin-top: 8px; }
+.pp {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 4px 2px 5px;
+  text-align: center; min-width: 0; position: relative; overflow: hidden;
+}
+.pp::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--sw, transparent); }
+.pp.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.pp-label { font-size: 10.5px; color: var(--ink-2); }
+.pp-value { font-size: 14px; font-weight: 700; line-height: 1.3; }
+.place-line { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; color: var(--ink-2); margin-top: 8px; }
+.place-line b { color: var(--ink); }
+.near { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 6px; }
+.near td { padding: 3px 0; border-top: 1px solid var(--hairline); }
+.near td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.near .dist { color: var(--ink-3); padding-left: 6px; }
+.place-foot { display: flex; justify-content: space-between; margin-top: 6px; }
+
 /* 排行表 */
 .rank { width: 100%; border-collapse: collapse; font-size: 13px; }
 .rank th { font-size: 11.5px; font-weight: 600; color: var(--ink-2); text-align: left; padding: 0 4px 6px; border-bottom: 1px solid var(--hairline); }
@@ -217,6 +251,16 @@ input[type=range] { width: 100%; accent-color: var(--accent); margin: 2px 0 0; }
 }
 .map-btn svg { width: 18px; height: 18px; transition: transform .25s; }
 body.panel-collapsed .map-btn svg { transform: rotate(180deg); }
+.map-btn-2 { top: 54px; color: var(--accent); }
+.map-btn.busy svg { animation: pulse 1s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .35; } }
+#map.picking, #map.picking .leaflet-interactive { cursor: crosshair; }
+.pick-hint {
+  position: absolute; z-index: 1000; top: 12px; left: 50%; transform: translateX(-50%);
+  background: var(--ink); color: var(--surface); border-radius: 999px; padding: 6px 14px; font-size: 13px;
+  box-shadow: var(--shadow);
+}
+.place-pin { filter: drop-shadow(0 2px 3px rgba(0,0,0,.35)); }
 .leaflet-top.leaflet-left .leaflet-control-zoom { margin: 12px 0 0 12px; border: 1px solid var(--border); box-shadow: var(--shadow); border-radius: 8px; overflow: hidden; }
 
 .readout {
@@ -272,6 +316,7 @@ body.panel-collapsed .map-btn svg { transform: rotate(180deg); }
   .map-btn svg { transform: rotate(-90deg); }
   body.panel-collapsed .map-btn svg { transform: rotate(90deg); }
   .readout { display: none; }
+  .pick-hint { top: auto; bottom: 12px; }
   .legends { bottom: 20px; right: 8px; gap: 6px; }
   .legend { width: 200px; padding: 6px 10px 4px; }
   .legend-title { font-size: 11px; margin-bottom: 4px; }
